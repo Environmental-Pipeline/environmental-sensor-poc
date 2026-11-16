@@ -97,7 +97,9 @@ upload_file() {
     # "databricks-" prefix so they don't overwrite the Fabric result.
     local key="$area"
     [[ "$base" != *edafileuploads* ]] && key="databricks-${area}"
-    if [[ ",${areas}," != *",${area},"* ]]; then
+    # Gate on the destination key: "dev"/"tst"/"prd" for Fabric,
+    # "databricks-dev"/"databricks-tst" for Databricks.
+    if [[ ",${areas}," != *",${key},"* ]]; then
       echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Skipping ${label} for ${area} (not in ${areas})." >> "$LOG"
       fabric_attempts=$((fabric_attempts - 1))
       continue
@@ -137,12 +139,15 @@ if upload_file \
   "$DAILY_SRC" \
   "${S3_BUCKET}/daily/sensor_readings_${DATE_UTC}.parquet" \
   "sensor_readings_${DATE_UTC}.parquet" \
-  "daily-incremental" "prd"; then
-  delivery_ok=1
+  "daily-incremental" "prd,databricks-dev,databricks-tst"; then
+  # Databricks DEV/TST get the PROD readings file (from 2026-11-16, per Azm)
+  # so DM can validate counts against PROD Fabric. Delivery health follows
+  # Fabric prd only, so a Databricks success can't mask a PROD failure.
+  [[ "$RESULT_FABRIC" != *'"prd":"failed"'* ]] && delivery_ok=1
 fi
 READINGS_S3="$RESULT_S3"
 
-# Staging readings (wider building allowlist) to DEV and TST only.
+# Staging readings (wider building allowlist) to Fabric DEV and TST only.
 if [ -f "$DAILY_SRC_STAGING" ]; then
   upload_file "$DAILY_SRC_STAGING" "" \
     "sensor_readings_${DATE_UTC}.parquet" \
@@ -158,13 +163,15 @@ fi
 # failure here is logged but does not affect delivery_ok: the parquet is the
 # delivery that matters and a missing reference table should not read as a
 # total delivery failure.
+# Threshold areas apply to both platforms: "dev" means Fabric dev and Databricks dev.
+TH_AREAS="${THRESHOLD_AREAS},$(sed 's/[^,]*/databricks-&/g' <<< "$THRESHOLD_AREAS")"
 for _t in coris_alert_rules coris_alert_sensor_assignments coris_alert_tickets; do
   _src="${DATA_DIR}/${_t}_${DATE_UTC}.csv"
   if [ -f "$_src" ]; then
     upload_file "$_src" \
       "${S3_BUCKET}/reference/${_t}_${DATE_UTC}.csv" \
       "${_t}_${DATE_UTC}.csv" \
-      "threshold-${_t}" "$THRESHOLD_AREAS" || true
+      "threshold-${_t}" "$TH_AREAS" || true
   else
     echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] WARNING: ${_src} not found, skipping." >> "$LOG"
   fi
