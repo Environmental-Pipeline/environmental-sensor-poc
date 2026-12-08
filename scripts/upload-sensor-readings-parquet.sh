@@ -47,13 +47,21 @@ fi
 # Databricks landing areas (parallel run alongside Fabric, from 2026-11-10,
 # per Michael Dunlap). Same service principal and cert. Appended after Fabric
 # so a Databricks problem never delays a Fabric drop. Area gating works the
-# same way (dev/tst parsed from the container name). PROD will be
-# https://azureedaprodstorage.dfs.core.windows.net/cultural-heritage-environmental-monitoring-prd/Incoming
-# once DM says it is built.
+# same way (dev/tst/prd parsed from the container name).
 DATABRICKS_BASES=(
   "https://azureedastorage.dfs.core.windows.net/cultural-heritage-environmental-monitoring-dev/Incoming"
   "https://azureedastorage.dfs.core.windows.net/cultural-heritage-environmental-monitoring-tst/Incoming"
 )
+
+# Databricks PROD (separate storage account) starts with the 2026-12-10 UTC run,
+# per Azm, and receives the same readings file as Fabric PROD.
+# Touch ${DATA_DIR}/DATABRICKS_PROD_UPLOAD_OFF to disable it without editing this file.
+DATABRICKS_PROD_BASE="https://azureedaprodstorage.dfs.core.windows.net/cultural-heritage-environmental-monitoring-prd/Incoming"
+DATABRICKS_PROD_START_YMD=20261210
+DATABRICKS_PROD_KILL_FILE="${DATA_DIR}/DATABRICKS_PROD_UPLOAD_OFF"
+if [[ ! -f "$DATABRICKS_PROD_KILL_FILE" ]] && (( $(date -u +%Y%m%d) >= DATABRICKS_PROD_START_YMD )); then
+  DATABRICKS_BASES+=( "$DATABRICKS_PROD_BASE" )
+fi
 FABRIC_BASES+=( "${DATABRICKS_BASES[@]}" )
 
 # ---------------------------------------------------------------------------
@@ -98,7 +106,7 @@ upload_file() {
     local key="$area"
     [[ "$base" != *edafileuploads* ]] && key="databricks-${area}"
     # Gate on the destination key: "dev"/"tst"/"prd" for Fabric,
-    # "databricks-dev"/"databricks-tst" for Databricks.
+    # "databricks-dev"/"databricks-tst"/"databricks-prd" for Databricks.
     if [[ ",${areas}," != *",${key},"* ]]; then
       echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Skipping ${label} for ${area} (not in ${areas})." >> "$LOG"
       fabric_attempts=$((fabric_attempts - 1))
@@ -139,10 +147,11 @@ if upload_file \
   "$DAILY_SRC" \
   "${S3_BUCKET}/daily/sensor_readings_${DATE_UTC}.parquet" \
   "sensor_readings_${DATE_UTC}.parquet" \
-  "daily-incremental" "prd,databricks-dev,databricks-tst"; then
+  "daily-incremental" "prd,databricks-dev,databricks-tst,databricks-prd"; then
   # Databricks DEV/TST get the PROD readings file (from 2026-11-16, per Azm)
-  # so DM can validate counts against PROD Fabric. Delivery health follows
-  # Fabric prd only, so a Databricks success can't mask a PROD failure.
+  # so DM can validate counts against PROD Fabric. Databricks PROD gets it too
+  # (from 2026-12-10). Delivery health follows Fabric prd only, so a Databricks
+  # success can't mask a PROD failure.
   [[ "$RESULT_FABRIC" != *'"prd":"failed"'* ]] && delivery_ok=1
 fi
 READINGS_S3="$RESULT_S3"
